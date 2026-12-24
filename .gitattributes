@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.bin -text
+*.pdf -text
+*.sha256 text eol=lf
+*.jsonl text eol=lf
+*.hash text eol=lf
+LICENSE text eol=lf

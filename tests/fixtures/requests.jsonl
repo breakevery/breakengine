@@ -1,0 +1,3 @@
+{"command":"scene.ball.set@1","key":"draft-ball-008","expected_version":7,"args":{"target":"scene/draft/ball","speed":2}}
+{"command":"scene.ball.set@1","key":"release-ball-009","expected_version":8,"args":{"target":"scene/release/ball","speed":2}}
+{"command":"scene.ball.set@1","key":"draft-ball-010","expected_version":8,"args":{"target":"scene/draft/ball","speed":3}}

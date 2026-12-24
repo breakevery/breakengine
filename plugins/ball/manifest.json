@@ -1,0 +1,33 @@
+{
+  "format": "BE-plan-exp1",
+  "policy": "draft-v1",
+  "initial": {
+    "version": 7,
+    "state": {"phase":"READY","speed":1,"total_hits":0,"v":0,"x":0}
+  },
+  "plugins": [
+    {
+      "id": "example.ball",
+      "version": "0.1.0",
+      "contract": "1.x",
+      "mode": "process",
+      "isolation": "appcontainer-no-capabilities",
+      "required": true,
+      "requires": [],
+      "permissions": ["state.write:scene/draft/ball"],
+      "optional": [],
+      "commands": [
+        {
+          "name": "scene.ball.set@1",
+          "schema": "scalar-patch@1",
+          "action": "state.write",
+          "effect": "local",
+          "input": {"speed":{"min":1,"max":1000000}},
+          "output": {"speed":{"min":1,"max":1000000}},
+          "topic": "scene.ball.changed@1",
+          "timeout_ms": 2000
+        }
+      ]
+    }
+  ]
+}

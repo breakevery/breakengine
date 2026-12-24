@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/host-api", "crates/core", "hosts/cli", "plugins/ball", "tools/contract-tests"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+host-api = { path = "crates/host-api" }
+breakengine-core = { path = "crates/core" }
+breakengine-cli = { path = "hosts/cli" }
+serde = "=1.0.228"
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_IO",
+    "Win32_System_SystemServices",
+    "Win32_System_WindowsProgramming",
+    "Win32_System_Environment",
+    "Win32_UI_Shell",
+] }

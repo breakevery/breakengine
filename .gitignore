@@ -1,0 +1,12 @@
+/.local/
+/target/
+/tmp/
+/evidence/
+/checkpoints/
+/dist/
+**/__pycache__/
+*.py[cod]
+/docs/history/BreakEngine-Foundation-Codex.md
+/docs/history/review/*.pdf
+.env
+*.sqlite*
