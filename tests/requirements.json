@@ -1,0 +1,16 @@
+{
+  "M0": ["fmt","metadata","licenses","build","clippy","workspace-tests","architecture","vectors"],
+  "M1": ["business","red-regressions"],
+  "M2": ["business","restart","clean-directory"],
+  "T01": ["valid","duplicate","cycle","schema","isolation","incompatible"],
+  "T02": ["success","input","output","transport"],
+  "T03": ["no-approval","declaration","approval","policy","ceiling","target","bytes","time","child-scope","depth","calls","child-commit","event-budget","event-scope"],
+  "T04": ["disabled","unavailable","success","denial","handler-failure","sqlite-open"],
+  "T05": ["accept","intent","commit","accepted","intent-only","local-copy","external-retry","external","confirmation","chain-damaged","chain-torn","chain-tail","chain-checkpoint","chain-gap","chain-authority","writer-busy","nested-staged","nested-committed"],
+  "T06": ["d1","exp1","independent","changed","gap","order","semantic","business","unknown","torn","truncated","unanchored-prefix","prefix-coverage","state","receipt","event","missing","previous","budget","false-denial","forged-status","grant","type","checkpoint-inside","wrong-checkpoint","metadata","duplicate-key"],
+  "T07": ["self-example.ball","self-ai","plugin-wire","target","plan","image","before-dispatch-next","before-dispatch","in-flight-next","in-flight","in-flight-plan","in-flight-image","expiry","plan-lifecycle","read-live","read-revoked"],
+  "T08": ["optional","required","timeout","oversize","wire","active-crash","active-timeout"],
+  "T09": ["same","different","stale","recheck-scope","recheck-read","advanced","disconnect","redelivery","delivery-recheck","outbox"],
+  "T10": ["real","replacement","order"],
+  "M3": ["public-sample","governance","privacy","inventory"]
+}

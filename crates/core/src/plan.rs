@@ -40,7 +40,7 @@ fn schema(rules: &Value, initial: &Value) -> bool {
             && m.len() <= 16
             && m.iter().all(|(k, r)| {
                 identifier(k)
-                    && !initial[k].is_null()
+                    && initial[k].int().is_ok()
                     && r.has_exact(&["min", "max"])
                     && matches!((r["min"].int(),r["max"].int()), (Ok(a),Ok(b)) if a<=b)
             })
@@ -124,11 +124,7 @@ impl Plan {
             || raw["policy"].text() != crate::audit::NORMAL
             || !initial.has_exact(&["version", "state"])
             || !matches!(initial["version"].int(), Ok(0..=1_000_000_000))
-            || !initial["state"].map().is_ok_and(|m| {
-                (1..=64).contains(&m.len())
-                    && m.iter()
-                        .all(|(k, v)| identifier(k) && (v.int().is_ok() || identifier(v.text())))
-            })
+            || !crate::mechanisms::state_shape(&initial["state"])
         {
             return Err(error("INVALID_MANIFEST", "format, policy or initial state"));
         }

@@ -206,7 +206,11 @@ fn test_policy() -> Policy {
         max_bytes: 32768,
     }
 }
-fn messages<H: host_api::Host>(runtime: &mut Runtime<H>, delivery: &str) -> Result<()> {
+fn messages<H: host_api::Host>(
+    runtime: &mut Runtime<H>,
+    delivery: &str,
+    follow: Option<&str>,
+) -> Result<()> {
     if delivery != "manual" {
         runtime.subscribe()?;
     }
@@ -227,10 +231,25 @@ fn messages<H: host_api::Host>(runtime: &mut Runtime<H>, delivery: &str) -> Resu
             break;
         }
         let response = match parse(&raw) {
-            Ok(input) => runtime.invoke(&input)?,
+            Ok(input) => {
+                if let Some(event_id) = follow {
+                    match runtime.continue_event(event_id, &input) {
+                        Err(e) if matches!(e.code, "UNKNOWN_EVENT" | "SUBSCRIPTION_DENIED") => {
+                            runtime.transport_error(e.code)?
+                        }
+                        result => result?,
+                    }
+                } else {
+                    runtime.invoke(&input)?
+                }
+            }
             Err(e) => runtime.transport_error(e.code)?,
         };
         emit(&response)?;
+        if !runtime.serving() {
+            emit(&obj! {"kind"=>"blocked","reason"=>"REQUIRED_PROVIDER_LOST"})?;
+            break;
+        }
     }
     if delivery != "manual" {
         for notice in runtime.poll(false)? {
@@ -242,7 +261,9 @@ fn messages<H: host_api::Host>(runtime: &mut Runtime<H>, delivery: &str) -> Resu
             }
         }
     }
+    emit(&obj! {"kind"=>"discover","registry"=>runtime.discover()})?;
     runtime.close()?;
+    emit(&obj! {"kind"=>"closed","registry"=>runtime.discover()})?;
     emit(&runtime.history().snapshot())
 }
 
@@ -262,6 +283,7 @@ pub fn execute<D: Driver>(args: Args, driver: D) -> Result<()> {
                 | "--delivery"
                 | "--request"
                 | "--ttl-ms"
+                | "--follow"
         ) || (D::LAB && key == "--test-plugin"))
         {
             return Err(error("USAGE", "unsupported option"));
@@ -315,7 +337,7 @@ pub fn execute<D: Driver>(args: Args, driver: D) -> Result<()> {
             .map_err(|_| error("MISSING_ARTIFACT", "plugin path"))?
             .with_file_name("ball.exe")
     };
-    let windows = Windows::new(
+    let mut windows = Windows::new(
         plugin,
         args.get("--test-plugin").map(PathBuf::from),
         gate.map(str::to_string),
@@ -372,6 +394,14 @@ pub fn execute<D: Driver>(args: Args, driver: D) -> Result<()> {
     } else {
         None
     };
+    if let Some(p) = &plan {
+        let manifest_hash = p.lock["manifest_hash"].string()?.to_owned();
+        windows.pinned_metadata = vec![
+            (input, manifest_hash.clone()),
+            (manifest.clone(), manifest_hash),
+            (lock.clone(), Json.digest(&p.lock)),
+        ];
+    }
     let mut policy = test_policy();
     let adapter = driver.configure(db, windows, &mut policy)?;
     let rights = policy.allowed.clone();
@@ -391,9 +421,11 @@ pub fn execute<D: Driver>(args: Args, driver: D) -> Result<()> {
         "plan" => {
             let p = deployment()?;
             let difference = p.compare(runtime.lock()).err().map(|e| e.code);
+            let approval_error = runtime.check_approval(p).err().map(|e| e.code);
             emit(
                 &obj! {"kind"=>"plan","plan"=>&p.id,"lock"=>&p.lock,"plugins"=>p.order.clone(),
-                "difference"=>difference,"enabled"=>false,"guarantees"=>obj!{"file"=>"staged RX","network_capabilities"=>0,
+                "difference"=>difference,"enabled"=>approval_error.is_none(),"approval_error"=>approval_error,
+                "guarantees"=>obj!{"file"=>"staged RX","network_capabilities"=>0,
                 "mode"=>"AppContainer","fallback"=>false,"activation_requires_probe"=>true}},
             )
         }
@@ -415,20 +447,7 @@ pub fn execute<D: Driver>(args: Args, driver: D) -> Result<()> {
         "revoke-test" => emit(&runtime.revoke(args.need("--as")?)?),
         "status" => {
             if let Some(id) = args.get("--request") {
-                let grant = &runtime.history().authority;
-                if !grant["enabled"].flag()
-                    || !grant["read"].flag()
-                    || grant["expires"].int()? <= crate::store::now()
-                {
-                    return Err(error("READ_DENIED", "request lookup"));
-                }
-                let row = runtime
-                    .history()
-                    .receipts()
-                    .into_iter()
-                    .find(|r| r["request"].text() == id)
-                    .ok_or_else(|| error("NOT_FOUND", "request"))?;
-                emit(&row)
+                emit(&runtime.lookup(id)?)
             } else {
                 emit(&runtime.history().snapshot())
             }
@@ -440,7 +459,7 @@ pub fn execute<D: Driver>(args: Args, driver: D) -> Result<()> {
         "recover" => emit(&runtime.recover()?),
         "run" => {
             emit(&runtime.open(deployment()?)?)?;
-            messages(&mut runtime, delivery)
+            messages(&mut runtime, delivery, args.get("--follow"))
         }
         _ => Err(error("USAGE", "unknown action")),
     }

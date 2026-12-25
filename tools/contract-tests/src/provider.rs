@@ -50,6 +50,7 @@ fn main() -> io::Result<()> {
                     "test.hang" => std::thread::sleep(Duration::from_secs(20)),
                     "test.flood" => {
                         io::stdout().write_all(&u32::MAX.to_le_bytes())?;
+                        io::stdout().flush()?;
                         continue;
                     }
                     "test.bad-wire" => {

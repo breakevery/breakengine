@@ -167,7 +167,7 @@ class Evidence:
         cmd = [sys.executable, "-I", "-B", script, "--vector" if vector else "--bundle", target]
         if anchor:
             cmd.extend(["--checkpoint", anchor])
-        with read_only_copy(target, isolated) as locked:
+        with read_only_copy(target, isolated, self.scratch) as locked:
             result = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=25,
                                     env=verifier_environment(self.env))
         report = json.loads(result.stdout)
@@ -175,9 +175,12 @@ class Evidence:
         need(before == after, "verifier changed input")
         if isolated:
             need(report["input_files_unchanged"] is True, "missing independent immutability check")
+            need(fingerprint(script) == fingerprint(VERIFY) and
+                 (not checkpoint or fingerprint(checkpoint) == fingerprint(anchor)), "changed isolated inputs")
             json_file(out.with_name(out.stem + "-custody.json"), dict(
                 copied_verifier=fingerprint(script), host_present=False, plugin_present=False,
-                denied_write_handles=locked, inputs_before=before, inputs_after=after))
+                denied_write_handles=locked, denied_file_creation=[".", "bundle"],
+                inputs_before=before, inputs_after=after))
         json_file(out, report)
         display = "python -I -B tools/verify/main.py " + ("--vector " if vector else "--bundle ")
         display += bundle.relative_to(ROOT).as_posix()
@@ -198,8 +201,8 @@ def verifier_environment(env):
 
 
 @contextmanager
-def read_only_copy(folder, enabled):
-    """Deny write/delete sharing on every bundle file while a separate verifier runs."""
+def read_only_copy(folder, enabled, scratch):
+    """Deny creation in the temporary directories and write/delete sharing on every file."""
     if not enabled:
         yield []
         return
@@ -209,9 +212,27 @@ def read_only_copy(folder, enabled):
     create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
                        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
     create.restype = ctypes.c_void_p
-    handles, names = [], []
+    base = folder.parent
+    need(folder.name == "bundle" and base.name.startswith("verify-") and
+         base.resolve().parent == scratch.resolve() and folder.resolve().parent == base.resolve(),
+         "only disposable isolated copies may receive ACLs")
+    handles, names, changed = [], [], []
+    tool = Path(os.environ["SYSTEMROOT"]) / "System32/icacls.exe"
+
+    def acl(directory, flag, rights):
+        result = subprocess.run([tool, directory, flag, rights], capture_output=True, timeout=10)
+        need(result.returncode == 0, "temporary copy ACL " + flag)
+
     try:
-        for p in sorted(folder.iterdir()):
+        for directory in (folder, base):
+            acl(directory, "/deny", "*S-1-1-0:(WD,AD)")
+            changed.append(directory)
+            try:
+                with (directory / "write-probe.tmp").open("xb"):
+                    raise AssertionError("creation allowed in isolated directory")
+            except PermissionError:
+                pass
+        for p in sorted([*folder.iterdir(), *(p for p in base.iterdir() if p != folder)]):
             need(p.is_file() and not p.is_symlink(), "unexpected verifier attachment")
             h = create(str(p), 0x80000000, 1, None, 3, 0x80, None)
             need(h != ctypes.c_void_p(-1).value, "cannot enforce read-only handle")
@@ -220,11 +241,13 @@ def read_only_copy(folder, enabled):
                 with p.open("r+b"):
                     raise AssertionError("input was writable")
             except PermissionError:
-                names.append(p.name)
+                names.append(p.relative_to(base).as_posix())
         yield names
     finally:
         for handle in handles:
             handle.close()
+        for directory in reversed(changed):
+            acl(directory, "/remove:d", "*S-1-1-0")
 
 
 class Watch:

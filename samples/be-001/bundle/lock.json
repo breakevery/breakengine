@@ -1,0 +1,1 @@
+{"artifacts":{"example.ball":"90cc381935861078edec4a0cfa6ffacab911b66baa0c6dc3615cc1afe762a6c8"},"format":"BE-lock-exp1","manifest_hash":"7e3b84e1686cfc0b6ac8402426ae7cd2ba83af22c8116c410efd15b3fa6e6ecd","order":["example.ball"],"policy":"draft-v1","project_plan":"514ad9ea67af56df3d479cbaae65312e75b0daa30727fde693678e3a05481688","source":"test-local","target":"windows-x86_64"}

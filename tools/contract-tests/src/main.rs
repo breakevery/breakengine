@@ -111,6 +111,7 @@ impl Journal for Injected {
 struct Substitute {
     real: Windows,
     memory: bool,
+    simulated_target: std::collections::BTreeMap<String, Value>,
 }
 impl Platform for Substitute {
     fn host_name(&self) -> &'static str {
@@ -132,7 +133,24 @@ impl Platform for Substitute {
         self.real.stop(id)
     }
     fn dispatch(&mut self, id: &str, msg: &Value, limit: i64) -> Result<Value> {
-        self.real.dispatch(id, msg, limit)
+        let result = self.real.dispatch(id, msg, limit)?;
+        if id == "test.external" {
+            // Deliberately outside the transaction. The controller observes an
+            // accepted effect, while the recovering host has no target receipt.
+            let operation = format!("sim-{}", msg["request"].string()?);
+            if self
+                .simulated_target
+                .insert(operation.clone(), msg["args"].clone())
+                .is_some()
+            {
+                return Err(error("DOUBLE_SUBMISSION", "simulator"));
+            }
+            emit(
+                &obj! {"kind"=>"simulated-target","effect"=>operation,"request"=>&msg["request"],
+                "stored"=>self.simulated_target.len() as i64,"acknowledgement"=>"withheld"},
+            )?;
+        }
+        Ok(result)
     }
     fn barrier(&mut self, point: &str, context: &Value) -> Result<()> {
         self.real.barrier(point, context)
@@ -179,7 +197,11 @@ impl Driver for Lab {
                 memory,
                 fault: self.fault,
             },
-            platform: Substitute { real, memory },
+            platform: Substitute {
+                real,
+                memory,
+                simulated_target: Default::default(),
+            },
         })
     }
 }

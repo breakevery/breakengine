@@ -37,6 +37,23 @@ def same(a, b):
     return enc(a) == enc(b)  # True must never match integer 1.
 
 
+def identifier(value):
+    return type(value) is str and re.fullmatch(r"[a-zA-Z0-9_.-]{1,96}", value) is not None
+
+
+def valid_input(value):
+    if type(value) is not dict or set(value) != {"args", "key", "expected_version", "command"}:
+        return False
+    args = value["args"]
+    if type(args) is not dict or set(args) != {"speed", "target"}:
+        return False
+    target = args["target"]
+    return (identifier(value["key"]) and type(value["expected_version"]) is int
+            and value["expected_version"] >= 0 and type(args["speed"]) is int
+            and 1 <= args["speed"] <= 1000000 and type(target) is str and len(target) <= 192
+            and all(identifier(x) and x not in {".", ".."} for x in target.split("/")))
+
+
 def invalid(*_):
     raise ValueError("not a canonical integer")
 
@@ -144,8 +161,27 @@ class Audit:
     def config(self, files):
         self.pos = "manifest.json"
         manifest = decode(files[self.pos])
-        self.need(manifest["format"] == "BE-plan-exp1" and manifest["policy"] == "draft-v1",
+        self.need(set(manifest) == {"format", "initial", "policy", "plugins"}
+                  and manifest["format"] == "BE-plan-exp1" and manifest["policy"] == "draft-v1"
+                  and type(manifest["plugins"]) is list and 1 <= len(manifest["plugins"]) <= 16,
                   "MANIFEST_FORMAT", "format")
+        limits = {"speed": {"min": 1, "max": 1000000}}
+        for p in manifest["plugins"]:
+            self.need(set(p) == {"id", "commands", "contract", "version", "isolation", "mode",
+                                 "optional", "permissions", "required", "requires"}
+                      and identifier(p["id"]) and p["contract"] == "1.x" and p["version"] == "0.1.0"
+                      and type(p["required"]) is bool and type(p["commands"]) is list
+                      and 1 <= len(p["commands"]) <= 16 and all(type(p[k]) is list for k in
+                      ("requires", "permissions", "optional")), "MANIFEST_PROVIDER", "format")
+            for cmd in p["commands"]:
+                self.need(set(cmd) == {"name", "input", "output", "schema", "topic",
+                                       "action", "effect", "timeout_ms"}
+                          and cmd["action"] == "state.write" and cmd["effect"] in {"local", "simulated"}
+                          and cmd["schema"] == "scalar-patch@1"
+                          and same(cmd["input"], limits) and same(cmd["output"], limits)
+                          and type(cmd["timeout_ms"]) is int and 0 < cmd["timeout_ms"] <= 5000
+                          and all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,96}@1", cmd[k]) for k in ("name", "topic")),
+                          "MANIFEST_SCHEMA", "format")
         self.providers = {p["id"]: p for p in manifest["plugins"]}
         self.commands = {c["name"]: (p, c) for p in manifest["plugins"] for c in p["commands"]}
         self.need(len(self.providers) == len(manifest["plugins"]) and
@@ -155,7 +191,9 @@ class Audit:
         self.lock = decode(files[self.pos])
         resolved = dict(manifest=manifest, artifacts=self.lock["artifacts"],
                         target=self.lock["target"], order=self.lock["order"])
-        self.need(self.lock["format"] == "BE-lock-exp1" and self.lock["target"] == "windows-x86_64"
+        self.need(set(self.lock) == {"format", "target", "manifest_hash", "project_plan", "order",
+                                    "artifacts", "policy", "source"} and self.lock["source"] == "test-local"
+                  and self.lock["format"] == "BE-lock-exp1" and self.lock["target"] == "windows-x86_64"
                   and self.lock["manifest_hash"] == digest(manifest) and
                   self.lock["project_plan"] == digest(resolved) and self.lock["policy"] == "draft-v1",
                   "PLAN_DIGEST", "authority")
@@ -204,7 +242,11 @@ class Audit:
     def change_authority(self, b):
         a = b["detail"]["grant"]
         previous = self.grant
-        self.need(b["actor"] == a["issuer"] == "deployment-owner" and a["subject"] == "test-operator"
+        self.need(set(a) == {"issuer", "subject", "policy", "plan", "project", "artifacts", "commands",
+                            "rights", "epoch", "enabled", "issued", "expires", "subscribe", "read", "ref"}
+                  and all(type(a[k]) is int for k in ("issued", "expires", "epoch"))
+                  and all(type(a[k]) is bool for k in ("enabled", "subscribe", "read"))
+                  and b["actor"] == a["issuer"] == "deployment-owner" and a["subject"] == "test-operator"
                   and a["policy"] == b["policy"] and a["plan"] == b["plan"]
                   and a["project"] == self.project and a["artifacts"] == self.lock["artifacts"]
                   and a["epoch"] == b["epoch"] == (1 if previous is None else previous["epoch"] + 1)
@@ -239,17 +281,19 @@ class Audit:
                   b["command"] == r["command"] and b["schema"] == c["schema"] == "scalar-patch@1"
                   and b["scope"] == r["args"]["target"] == DRAFT and
                   "state.write:" + DRAFT in p["permissions"] and
-                  "state.write:" + DRAFT in self.grant["rights"] and b["command"] in self.grant["commands"],
+                  "state.write:" + DRAFT in self.grant["rights"] and b["command"] in self.grant["commands"]
+                  and "state.write:" + DRAFT in self.limits["allowed"]
+                  and "state.write:" + DRAFT in self.limits["ceiling"],
                   "ACTION_SCOPE", "authority")
-        self.need(set(r) == {"args", "key", "expected_version", "command"}
-                  and set(r["args"]) == {"speed", "target"} and type(r["args"]["speed"]) is int
-                  and 1 <= r["args"]["speed"] <= 1000000 and type(r["expected_version"]) is int
-                  and re.fullmatch("[a-zA-Z0-9_.-]{1,96}", r["key"]), "INPUT_SCHEMA")
+        self.need(valid_input(r), "INPUT_SCHEMA")
         self.need(b["effect"] == (None if c["effect"] == "local" else "sim-" + b["request"]), "EFFECT")
         return c
 
     def request(self, b):
         phase, rid, parent, root = (b[k] for k in ("phase", "request", "parent", "root"))
+        self.need(identifier(rid) and identifier(root) and (parent is None or identifier(parent))
+                  and (type(b["input"]) is dict or (b["input"] is None and
+                       b["detail"].get("redacted") is True)), "REQUEST_TYPE", "format")
         budget = b["budget"]
         self.need(type(budget) is dict and set(budget) == {"calls", "bytes", "deadline", "depth"}
                   and all(type(n) is int and n >= 0 for n in budget.values()), "BUDGET")
@@ -257,12 +301,24 @@ class Audit:
         if phase == "ACCEPT":
             self.need(rid == "q" + str(self.pos) and rid not in self.accepted and b["status"] == "ACCEPTED",
                       "ACCEPT_ORDER")
+            self.need(b["detail"]["identity"] == "bound-session", "IDENTITY", "authority")
             if parent is None:
                 self.need(root == rid and budget["depth"] == 0 and b["actor"] == "test-operator", "ROOT_ID")
+                self.need(budget["calls"] == max(0, self.limits["calls"] - 1)
+                          and budget["bytes"] <= self.limits["bytes"]
+                          and budget["deadline"] <= b["at"] + self.limits["ms"], "INITIAL_BUDGET")
             else:
                 source = self.accepted.get(parent)
                 self.need(source and root == source["root"] and budget["depth"] == source["budget"]["depth"] + 1
                           and b["actor"] in {"plugin-" + source["provider"], "test-operator"}, "PARENT_ID")
+                if b["actor"] == "test-operator":
+                    event = next((e for e in self.events if e["request"] == parent), None)
+                    self.need(event and event["id"] in self.delivered and self.subscribed
+                              and source["epoch"] == b["epoch"] and source["approval"] == b["approval"],
+                              "EVENT_AUTHORITY", "authority")
+                else:
+                    self.need(parent in self.pending and self.pending[parent]["phase"] == "INTENT",
+                              "PARENT_LIFETIME")
             self.pending[rid] = self.accepted[rid] = b
         else:
             p = self.pending.get(rid)
@@ -296,7 +352,7 @@ class Audit:
                 self.events.append(event)
                 self.results[key] = b
             elif phase == "REPLAY":
-                self.need(original and self.grant["read"] and b["status"] == "REPLAYED" and
+                self.need(original and self.grant["read"] and self.limits["read"] and b["status"] == "REPLAYED" and
                           b["origin"] == original["seq"] and b["input_hash"] == original["input_hash"]
                           and b["detail"]["original_request"] == original["request"]
                           and b["detail"]["original_version"] == original["version"]
@@ -307,9 +363,24 @@ class Audit:
                           "APPROVAL_DENIED", "DECLARATION_DENIED", "UNKNOWN_COMMAND", "KEY_CONFLICT",
                           "VERSION_CONFLICT", "READ_DENIED", "TIME_LIMIT", "CALL_LIMIT", "DEPTH_LIMIT",
                           "RESOURCE_LIMIT", "PENDING_REVIEW", "IN_FLIGHT", "REVOKED", "AUTH_CHANGED",
-                          "ARTIFACT_CHANGED", "MISSING_ARTIFACT", "EXPIRED", "NO_APPROVAL"}, "DENY_REASON")
+                          "ARTIFACT_CHANGED", "MISSING_ARTIFACT", "PLAN_CHANGED", "EXPIRED", "NO_APPROVAL"}, "DENY_REASON")
                 if code == "SCOPE_DENIED":
-                    self.need(b["scope"] != DRAFT, "FALSE_SCOPE_DENIAL")
+                    self.need("state.write:" + b["scope"] not in self.limits["allowed"], "FALSE_SCOPE_DENIAL")
+                if code == "INVALID_INPUT":
+                    self.need(not valid_input(b["input"]), "FALSE_INPUT_DENIAL")
+                if code == "READ_DENIED":
+                    self.need(not self.limits["read"] or not self.grant["read"], "FALSE_READ_DENIAL")
+                if code == "PENDING_REVIEW":
+                    self.need(key in self.review and b["origin"] == self.review[key]["seq"]
+                              and b["input_hash"] == self.review[key]["input_hash"], "REVIEW_LINK")
+                if code == "SESSION_DENIED":
+                    self.need("state.write:" + b["scope"] not in self.limits["ceiling"], "FALSE_SESSION_DENIAL")
+                if code == "APPROVAL_DENIED":
+                    self.need("state.write:" + b["scope"] not in self.grant["rights"], "FALSE_APPROVAL_DENIAL")
+                if code == "DECLARATION_DENIED":
+                    self.need("state.write:" + b["scope"] not in self.binding(b)["permissions"], "FALSE_DECLARATION_DENIAL")
+                if code == "CHILD_SCOPE_DENIED":
+                    self.need(parent and self.accepted[parent]["scope"] != b["scope"], "FALSE_DELEGATION_DENIAL")
                 if code == "KEY_CONFLICT":
                     target = original or self.review.get(key)
                     self.need(target and b["input_hash"] != target["input_hash"] and
@@ -350,6 +421,14 @@ class Audit:
         elif phase == "OPEN":
             self.need(not self.session and not self.pending and b["session"] == f"s{self.pos}", "SESSION_OPEN")
             self.session = b["session"]
+            self.limits = b["detail"]["limits"]
+            self.need(set(self.limits) == {"allowed", "ceiling", "read", "notifications",
+                                          "calls", "depth", "bytes", "ms"}
+                      and all(type(self.limits[k]) is bool for k in ("read", "notifications"))
+                      and all(set(self.limits[k]) <= {"state.write:" + DRAFT} for k in ("allowed", "ceiling"))
+                      and all(type(self.limits[k]) is int and 0 <= self.limits[k] <= cap
+                              for k, cap in (("calls", 6), ("depth", 3), ("bytes", 32768), ("ms", 12000)))
+                      and b["detail"]["offline"] is True, "SESSION_POLICY", "authority")
         elif phase == "SESSION_ABORT":
             self.need(self.session and not self.pending and b["detail"]["source_session"] == self.session,
                       "RECOVERY_LINK")
@@ -385,7 +464,8 @@ class Audit:
                 self.clear()
             elif phase == "SUBSCRIBE":
                 self.authorized(b)
-                self.need(self.ready and self.grant["subscribe"], "UNAUTHORIZED_SUBSCRIPTION", "authority")
+                self.need(self.ready and self.grant["subscribe"] and self.limits["notifications"],
+                          "UNAUTHORIZED_SUBSCRIPTION", "authority")
                 self.subscribed = True
             elif phase == "UNSUBSCRIBE":
                 self.subscribed = False
@@ -490,7 +570,7 @@ def main():
         report["first_error"] = problem.info
         report["checks"][problem.info["check"]] = "fail"
         exit_code = 2 if problem.info["code"] == "MISSING_ATTACHMENT" else 1
-    except (ValueError, KeyError, IndexError, TypeError, RecursionError, OverflowError, OSError):
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError, OSError):
         report["first_error"] = dict(position=audit.pos, code="MALFORMED_OR_UNREADABLE", check="format")
         report["checks"]["format"] = "fail"
         exit_code = 1

@@ -87,6 +87,22 @@ fn check_graph(root: &Path, meta: &Value) -> Result<Vec<String>, String> {
             continue;
         }
         let p = packages[id];
+        let directory = Path::new(p["manifest_path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        if !directory.starts_with(root.canonicalize().unwrap())
+            || p["targets"].as_array().unwrap().iter().any(|target| {
+                let source = Path::new(target["src_path"].as_str().unwrap());
+                source
+                    .canonicalize()
+                    .map_or(true, |s| !s.starts_with(&directory))
+            })
+        {
+            return Err(format!("K10 external source: {path}"));
+        }
         if p["targets"].as_array().unwrap().iter().any(|t| {
             t["kind"]
                 .as_array()
@@ -115,6 +131,9 @@ fn check_graph(root: &Path, meta: &Value) -> Result<Vec<String>, String> {
         }
         for dep in resolved {
             let trail = format!("{path} -> {}", packages[dep]["name"].as_str().unwrap());
+            if dep != api && packages[dep]["name"] == "host-api" {
+                return Err(format!("K10 different package ID: {trail}"));
+            }
             if id != core || dep != api {
                 return Err(format!("K10 forbidden: {trail}"));
             }
@@ -201,7 +220,31 @@ fn negative(label: &str, middle: bool, declaration: &str, expected: &str) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    fs::write(dir.join("Cargo.toml"), ws).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        ws.replace("[workspace]", "[workspace]\nexclude = [\"impostor\"]"),
+    )
+    .unwrap();
+    if label == "impostor" {
+        fs::create_dir_all(dir.join("impostor/src")).unwrap();
+        fs::write(
+            dir.join("impostor/Cargo.toml"),
+            "[package]\nname='host-api'\nversion='9.0.0'\nedition='2024'\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("impostor/src/lib.rs"),
+            "pub fn direct_time()->std::time::Instant{std::time::Instant::now()}",
+        )
+        .unwrap();
+    }
+    if label == "custom-build" {
+        fs::write(
+            dir.join("crates/host-api/build.rs"),
+            r#"fn main(){println!("cargo::warning=unexpected");}"#,
+        )
+        .unwrap();
+    }
     fs::create_dir_all(dir.join("forbidden/src")).unwrap();
     fs::write(
         dir.join("forbidden/Cargo.toml"),
@@ -226,6 +269,22 @@ fn negative(label: &str, middle: bool, declaration: &str, expected: &str) {
         json!({"metadata_exit":0,"diagnostic":err,"injected":declaration}),
     );
     assert!(check_graph(&src, &metadata(&src, true)).is_ok());
+}
+
+#[test]
+fn disguised_identity_and_custom_build_are_rejected() {
+    negative(
+        "impostor",
+        false,
+        "unreviewed={package='host-api',path='../../impostor'}",
+        "K10 different package ID: breakengine-core -> host-api",
+    );
+    negative(
+        "custom-build",
+        true,
+        "# implicit build.rs",
+        "K10 build script or proc macro: breakengine-core -> host-api",
+    );
 }
 
 #[test]

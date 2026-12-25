@@ -1,11 +1,7 @@
 """Copy only repository inputs to an empty directory and rebuild the recovery path."""
-from hashlib import sha256
-from pathlib import Path
-import os
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from harness import ROOT, canonical, checksum, fingerprint, json_file, load, need, snapshot_files
 
@@ -63,7 +59,7 @@ def fresh_run(run):
                                run.anchors / "fresh" / "recovery.json", isolated=True)
     need(report["computed"]["tip"]["project"] != load(run.out / "recovery/bundle/state.json")["tip"]["project"],
          "same project reused")
-    detail = destination / "rehearsal.json"
+    detail = run.out / "fresh-rehearsal.json"
     json_file(detail, dict(empty_destination=True, new_build=True, source_sha256=checksum(canonical(source)),
                            copied_files=len(source), expected=first, observed=observed,
                            distinct_project=True, verified_sums=len(sums), exit=r.returncode))

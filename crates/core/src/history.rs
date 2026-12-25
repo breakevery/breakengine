@@ -13,6 +13,7 @@ pub struct History {
     pub authority: Value,
     pub project: String,
     pub pending: BTreeMap<String, Value>,
+    pub(crate) budgets: BTreeMap<String, Value>,
     pub keys: BTreeMap<String, Value>,
     pub events: Vec<Value>,
     pub delivered: BTreeSet<String>,
@@ -137,7 +138,10 @@ impl History {
         let id = b["request"].text();
         let ver = b["version"].int().map_err(|_| broken("version"))?;
         if seq == 1 {
-            if phase != "INIT" || b["state"].map().is_err() || ver < 0 {
+            if phase != "INIT"
+                || !crate::mechanisms::state_shape(&b["state"])
+                || !(0..=1_000_000_000).contains(&ver)
+            {
                 return Err(broken("init"));
             }
             self.project = b["project"].text().into();
@@ -191,6 +195,33 @@ impl History {
         if (phase == "INTENT" || TERMINALS.contains(&phase)) && id.is_empty() {
             return Err(broken("missing request"));
         }
+        if !id.is_empty() {
+            let root = b["root"].text();
+            let budget = &b["budget"];
+            let axes = ["calls", "bytes", "deadline", "depth"];
+            if root.is_empty()
+                || !budget.has_exact(&axes)
+                || axes.iter().any(|key| !matches!(budget[key].int(), Ok(0..)))
+                || self.budgets.get(root).is_some_and(|previous| {
+                    axes[..3]
+                        .iter()
+                        .any(|key| budget[key].int().ok() > previous[key].int().ok())
+                })
+            {
+                return Err(broken("invalid or replenished causal budget"));
+            }
+            self.budgets.insert(root.into(), budget.clone());
+        }
+        if (!matches!(phase, "COMMIT" | "REPLAY") && !b["output"].is_null())
+            || (!matches!(phase, "COMMIT" | "DELIVER" | "DUPLICATE") && !b["event"].is_null())
+            || (matches!(phase, "DENY" | "FAIL")
+                && matches!(
+                    b["status"].text(),
+                    "" | "OK" | "REPLAYED" | "ACCEPTED" | "DURABLE"
+                ))
+        {
+            return Err(broken("uncommitted result"));
+        }
         match phase {
             "INIT" if seq == 1 => {}
             "GRANT" | "REVOKE" => {
@@ -220,20 +251,32 @@ impl History {
             | "BOOT_DENY" | "TRANSPORT"
                 if self.active_session.is_some() => {}
             "ADMIN_DENY" => {}
-            "ACCEPT" if self.ready && !id.is_empty() && id == format!("q{seq}") => {
+            "ACCEPT"
+                if self.ready && b["status"].text() == "ACCEPTED" && id == format!("q{seq}") =>
+            {
                 self.pending.insert(id.into(), b.clone());
             }
             "INTENT" => {
-                if self.keys.contains_key(&key_for(b)) {
-                    return Err(broken("duplicate intent"));
+                if self.keys.contains_key(&key_for(b))
+                    || b["status"].text() != "DURABLE"
+                    || b["input"]["expected_version"].int() != Ok(self.version)
+                    || !self.authority["enabled"].flag()
+                    || b["epoch"] != self.authority["epoch"]
+                    || b["approval"] != self.authority["ref"]
+                {
+                    return Err(broken("invalid or duplicate intent"));
                 }
                 self.pending.insert(id.into(), b.clone());
             }
             "COMMIT" => {
-                if ver != self.version + 1
+                if self.version.checked_add(1) != Some(ver)
                     || b["input"]["expected_version"].int() != Ok(self.version)
                     || self.keys.contains_key(&key_for(b))
                     || b["status"].text() != "OK"
+                    || !b["effect"].is_null()
+                    || !b["output"].map().is_ok_and(|m| !m.is_empty())
+                    || b["event"]["seq"].int() != Ok(seq)
+                    || b["event"]["root"] != b["root"]
                     || b["event"]["id"].text() != format!("e{seq}")
                     || b["event"]["request"] != b["request"]
                     || !self.authority["enabled"].flag()
@@ -242,12 +285,12 @@ impl History {
                 {
                     return Err(broken("commit"));
                 }
-                let mut next = self.state.clone();
+                let next = crate::mechanisms::project(&self.state, &b["output"])
+                    .map_err(|_| broken("unregistered state field"))?;
                 for (k, v) in b["output"].map().map_err(|_| broken("output"))? {
                     if next[k].is_null() || b["input"]["args"][k] != *v {
                         return Err(broken("output mismatch"));
                     }
-                    next.put(k, v);
                 }
                 if next != b["state"] {
                     return Err(broken("projection"));
@@ -256,6 +299,9 @@ impl History {
                 self.events.push(b["event"].clone());
             }
             "REVIEW" => {
+                if b["status"].text() != "PENDING_REVIEW" {
+                    return Err(broken("invalid uncertainty conclusion"));
+                }
                 self.keys.insert(key_for(b), b.clone());
             }
             "REPLAY" => {
@@ -264,6 +310,9 @@ impl History {
                     .get(&key_for(b))
                     .ok_or_else(|| broken("no original"))?;
                 if prior["phase"].text() != "COMMIT"
+                    || b["status"].text() != "REPLAYED"
+                    || b["detail"]["original_request"] != prior["request"]
+                    || b["detail"]["original_version"] != prior["version"]
                     || prior["seq"] != b["origin"]
                     || prior["input_hash"] != b["input_hash"]
                     || prior["output"] != b["output"]
@@ -271,7 +320,18 @@ impl History {
                     return Err(broken("original result"));
                 }
             }
-            "FAIL" | "DENY" | "ABORT" => {}
+            "ABORT" => {
+                let prior = &self.pending[id];
+                let expected = if prior["phase"].text() == "INTENT" {
+                    "ABORT_LOCAL"
+                } else {
+                    "ABORT_BEFORE_INTENT"
+                };
+                if b["status"].text() != expected || b["detail"]["from"] != prior["seq"] {
+                    return Err(broken("invalid recovery reference"));
+                }
+            }
+            "FAIL" | "DENY" => {}
             "SUBSCRIBE" => self.subscribed = true,
             "UNSUBSCRIBE" => self.subscribed = false,
             "DELIVER" | "DUPLICATE" => {

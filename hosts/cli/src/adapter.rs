@@ -106,6 +106,7 @@ pub struct Windows {
     pub primary: PathBuf,
     pub extra: Option<PathBuf>,
     pub gate: Option<String>,
+    pub pinned_metadata: Vec<(PathBuf, String)>,
     children: BTreeMap<String, Child>,
     dispatches: i64,
 }
@@ -116,6 +117,7 @@ impl Windows {
             primary,
             extra,
             gate,
+            pinned_metadata: Vec::new(),
             children: BTreeMap::new(),
             dispatches: 0,
         }
@@ -157,6 +159,16 @@ impl Platform for Windows {
         self.epoch.elapsed().as_millis() as i64
     }
     fn artifact(&self, id: &str) -> Result<String> {
+        for (path, expected) in &self.pinned_metadata {
+            let valid = fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 262144)
+                && fs::read(path)
+                    .ok()
+                    .and_then(|bytes| parse(&bytes).ok())
+                    .is_some_and(|current| Json.digest(&current) == *expected);
+            if !valid {
+                return Err(error("PLAN_CHANGED", "metadata changed during execution"));
+            }
+        }
         digest_file(self.file(id))
     }
     fn start(&mut self, d: &Value) -> Result<()> {

@@ -89,15 +89,16 @@ impl<H: Host> Runtime<H> {
             .find(|e| e["id"].text() == event_id)
             .ok_or_else(|| error("UNKNOWN_EVENT", "event cursor"))?;
         let origin = self.ledger.body(event["seq"].int()?);
-        let last = self
+        if origin["approval"] != self.ledger.authority["ref"]
+            || origin["epoch"] != self.ledger.authority["epoch"]
+        {
+            return Err(error("SUBSCRIPTION_DENIED", "stale event authority"));
+        }
+        let saved = self
             .ledger
-            .records
-            .iter()
-            .rev()
-            .map(|row| &row["body"])
-            .find(|b| b["root"] == origin["root"] && !b["budget"].is_null())
+            .budgets
+            .get(origin["root"].text())
             .ok_or_else(|| error("BROKEN_CHAIN", "missing event budget"))?;
-        let saved = &last["budget"];
         let deadline = saved["deadline"].int()?;
         let mut budget = Budget {
             calls: saved["calls"].int()?.min(self.policy.max_calls),
@@ -150,7 +151,8 @@ impl<H: Host> Runtime<H> {
     }
     fn execute(&mut self, input: &Value, mut ctx: Context, budget: &mut Budget) -> Result<Value> {
         self.refresh()?;
-        if !self.ledger.ready
+        if !self.serving()
+            || !self.ledger.ready
             || self.ledger.active_session.as_deref() != Some(self.session.as_str())
         {
             return Err(error("NOT_READY", "no active session"));
@@ -246,8 +248,17 @@ impl<H: Host> Runtime<H> {
         )?;
         self.adapter.barrier("intent", &intent)?;
         self.refresh()?;
-        if self.guard().as_ref() != Ok(&guard) {
-            return self.end_request("FAIL", "AUTH_CHANGED", &fields);
+        match self.permission(&b, scope, &ctx) {
+            Ok(latest) if latest == guard => {}
+            Err(e)
+                if matches!(
+                    e.code,
+                    "ARTIFACT_CHANGED" | "PLAN_CHANGED" | "MISSING_ARTIFACT"
+                ) =>
+            {
+                return self.end_request("FAIL", e.code, &fields);
+            }
+            _ => return self.end_request("FAIL", "AUTH_CHANGED", &fields),
         }
         let provider = b.provider["id"].text();
         let msg = obj! {"wire"=>1, "op"=>"invoke","request"=>&id,"command"=>&input["command"],
@@ -264,10 +275,18 @@ impl<H: Host> Runtime<H> {
         let reply = match response {
             Ok(value) => value,
             Err(e) => {
-                if !fields["effect"].is_null() {
-                    return self.end_request("REVIEW", "PENDING_REVIEW", &fields);
+                let answer = if !fields["effect"].is_null() {
+                    self.end_request("REVIEW", "PENDING_REVIEW", &fields)?
+                } else {
+                    self.end_request("FAIL", e.code, &fields)?
+                };
+                if matches!(
+                    e.code,
+                    "PLUGIN_EXIT" | "PLUGIN_TIMEOUT" | "FRAME_LIMIT" | "INVALID_JSON"
+                ) {
+                    self.retire(provider, e.code)?;
                 }
-                return self.end_request("FAIL", e.code, &fields);
+                return Ok(answer);
             }
         };
         if reply["wire"].int() != Ok(1) || reply["request"].text() != id {
@@ -319,7 +338,12 @@ impl<H: Host> Runtime<H> {
         }
         match self.permission(&b, scope, &ctx) {
             Ok(latest) if latest == guard => {}
-            Err(e) if e.code == "ARTIFACT_CHANGED" => {
+            Err(e)
+                if matches!(
+                    e.code,
+                    "ARTIFACT_CHANGED" | "PLAN_CHANGED" | "MISSING_ARTIFACT"
+                ) =>
+            {
                 return self.end_request("FAIL", e.code, &fields);
             }
             _ => {
@@ -330,10 +354,7 @@ impl<H: Host> Runtime<H> {
         if !fields["effect"].is_null() {
             return self.end_request("REVIEW", "PENDING_REVIEW", &fields);
         }
-        let mut state = self.ledger.state.clone();
-        for (field, value) in patch.map()? {
-            state.put(field, value);
-        }
+        let state = crate::mechanisms::project(&self.ledger.state, patch)?;
         let seq = self.ledger.seq() + 1;
         let event = obj! {"id"=>format!("e{seq}"),"request"=>&id,"root"=>&ctx.root,"seq"=>seq,
         "topic"=>&b.command["topic"],"schema"=>"notice@1","step"=>Value::Null};

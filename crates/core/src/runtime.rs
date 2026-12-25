@@ -30,6 +30,7 @@ pub struct Runtime<H: Host> {
     pub(crate) plan_id: String,
     pub(crate) policy: Policy,
     started: Vec<String>,
+    serving: bool,
     halted: bool,
 }
 
@@ -69,6 +70,7 @@ impl<H: Host> Runtime<H> {
             plan_id,
             policy,
             started: vec![],
+            serving: false,
             halted: false,
         })
     }
@@ -252,6 +254,42 @@ impl<H: Host> Runtime<H> {
             version: self.ledger.version,
         })
     }
+    /// A preflight describes the current grant. It never starts a provider.
+    pub fn check_approval(&self, plan: &Plan) -> Result<()> {
+        plan.compare(self.lock())?;
+        self.guard().map(|_| ())
+    }
+    /// Lookup is a read of the original command result. Re-check live rights
+    /// here as well as on idempotent retries. Diagnostics stay administrative.
+    pub fn lookup(&mut self, id: &str) -> Result<Value> {
+        self.refresh()?;
+        let denied = || error("READ_DENIED", "request lookup");
+        let grant = &self.ledger.authority;
+        if !self.policy.read || !grant["read"].flag() || self.guard().is_err() {
+            return Err(denied());
+        }
+        let body = self
+            .ledger
+            .records
+            .iter()
+            .rev()
+            .map(|row| &row["body"])
+            .find(|b| {
+                b["request"].text() == id && crate::history::TERMINALS.contains(&b["phase"].text())
+            })
+            .ok_or_else(|| error("NOT_FOUND", "request"))?;
+        let right = format!("state.write:{}", body["scope"].text());
+        if body["actor"].text() != OPERATOR
+            || body["plan"].text() != self.plan_id
+            || !grant["commands"].contains(body["command"].text())
+            || !grant["rights"].contains(&right)
+            || !self.policy.allowed.contains(&right)
+            || !self.policy.ceiling.contains(&right)
+        {
+            return Err(denied());
+        }
+        Ok(receipt(body))
+    }
     pub fn discover(&self) -> Vec<Value> {
         if self.guard().is_err() {
             return vec![];
@@ -282,7 +320,11 @@ impl<H: Host> Runtime<H> {
         self.append(
             "OPEN",
             "OK",
-            &obj! {"detail"=>obj!{"offline"=>true,"frontend"=>"cli"}},
+            &obj! {"detail"=>obj!{"offline"=>true,"frontend"=>"cli",
+            "limits"=>obj!{"allowed"=>&self.policy.allowed,"ceiling"=>&self.policy.ceiling,
+                "read"=>self.policy.read,"notifications"=>self.policy.notifications,
+                "calls"=>self.policy.max_calls,"depth"=>self.policy.max_depth,
+                "bytes"=>self.policy.max_bytes,"ms"=>self.policy.max_ms}}},
         )?;
         if let Err(e) = plan.compare(self.lock()).and_then(|_| self.guard()) {
             self.append("BOOT_DENY", e.code, &obj!())?;
@@ -351,11 +393,65 @@ impl<H: Host> Runtime<H> {
             Write::Protected(guard),
         )?;
         self.registry = staged;
+        self.serving = true;
         Ok(
             obj! {"kind"=>"ready","session"=>&self.session,"registry"=>self.discover(),"degraded"=>degraded},
         )
     }
+    pub fn serving(&self) -> bool {
+        self.serving && !self.halted
+    }
+
+    pub(crate) fn retire(&mut self, id: &str, cause: &str) -> Result<()> {
+        let mut failed = BTreeSet::from([id.to_owned()]);
+        // Resolve transitive dependents before removing any binding.
+        loop {
+            let size = failed.len();
+            for binding in self.registry.values() {
+                if binding.provider["requires"]
+                    .list()?
+                    .iter()
+                    .any(|d| failed.contains(d.text()))
+                {
+                    failed.insert(binding.provider["id"].string()?.into());
+                }
+            }
+            if failed.len() == size {
+                break;
+            }
+        }
+        let required = self
+            .registry
+            .values()
+            .any(|b| failed.contains(b.provider["id"].text()) && b.provider["required"].flag());
+        self.registry
+            .retain(|_, b| !failed.contains(b.provider["id"].text()));
+        for provider in self
+            .started
+            .clone()
+            .into_iter()
+            .rev()
+            .filter(|p| failed.contains(p))
+        {
+            if provider != id {
+                self.adapter.stop(&provider)?;
+            }
+            self.started.retain(|p| p != &provider);
+            self.append(
+                "STOP",
+                cause,
+                &obj! {"provider"=>&provider,
+                "detail"=>obj!{"source"=>id,"required"=>required,"registry"=>self.discover()}},
+            )?;
+        }
+        if required {
+            self.stop_all()?;
+        }
+        Ok(())
+    }
+
     fn stop_all(&mut self) -> Result<()> {
+        self.serving = false;
         self.registry.clear();
         while let Some(id) = self.started.pop() {
             let result = self.adapter.stop(&id);
@@ -377,7 +473,10 @@ impl<H: Host> Runtime<H> {
         self.refresh()?;
         let before = self.ledger.checkpoint();
         let mut resolved = vec![];
-        let pending: Vec<_> = self.ledger.pending.values().cloned().collect();
+        // Resolve children first. Interrupted parents still carry the older
+        // INTENT snapshot, so keep the root's last observed consumption.
+        let mut pending: Vec<_> = self.ledger.pending.values().cloned().collect();
+        pending.sort_by_key(|b| std::cmp::Reverse(b["seq"].int().ok()));
         for b in pending {
             let (phase, status) = if b["phase"].text() == "ACCEPT" {
                 ("ABORT", "ABORT_BEFORE_INTENT")
@@ -401,13 +500,18 @@ impl<H: Host> Runtime<H> {
                 "input_hash",
                 "scope",
                 "effect",
-                "budget",
                 "approval",
                 "epoch",
                 "plan",
             ] {
                 fields.put(k, &b[k]);
             }
+            let saved = self
+                .ledger
+                .budgets
+                .get(b["root"].text())
+                .ok_or_else(|| error("BROKEN_CHAIN", "missing recovery budget"))?;
+            fields.put("budget", saved.clone().with("depth", &b["budget"]["depth"]));
             fields.put("detail",obj!{"from"=>&b["seq"],"source_session"=>&b["session"],"redacted"=>b["detail"]["redacted"].flag()});
             let terminal = self.append(phase, status, &fields)?;
             resolved.push(receipt(&terminal));

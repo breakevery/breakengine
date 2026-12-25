@@ -3,5 +3,6 @@
 pub mod audit;
 mod bus;
 pub mod history;
+pub mod mechanisms;
 pub mod plan;
 pub mod runtime;

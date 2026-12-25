@@ -3,6 +3,28 @@ use breakengine_core::audit::{first_body, first_d1, seal};
 use host_api::{Codec, obj};
 
 #[test]
+fn logical_steps_and_seeded_streams_are_explicit() {
+    use breakengine_core::mechanisms::LogicClock;
+    let mut clock = LogicClock::new(72);
+    let mut independent = clock.clone();
+    assert_eq!(clock.step(), 0);
+    assert_eq!(clock.draw("a", &Json).unwrap(), 0x7970_b81b_5be9_17fd);
+    assert_eq!(clock.draw("b", &Json), independent.draw("b", &Json));
+    assert_eq!(clock.draw("a", &Json).unwrap(), 0xf009_a4e3_2e71_3758);
+    assert_eq!(clock.advance().unwrap(), 1);
+    assert_eq!(independent.advance(), Ok(1));
+    assert_eq!(clock.draw("a", &Json).unwrap(), 0x3a8f_8419_414a_a0a6);
+    assert_eq!(independent.draw("a", &Json).unwrap(), 0x3a8f_8419_414a_a0a6);
+    assert_eq!(clock.draw("", &Json).unwrap_err().code, "STREAM_LIMIT");
+    for i in 1..64 {
+        clock.draw(&format!("stream-{i}"), &Json).unwrap();
+    }
+    assert_eq!(clock.draw("extra", &Json).unwrap_err().code, "STREAM_LIMIT");
+    assert!(clock.draw("a", &Json).is_ok());
+    assert_eq!(clock.step(), 1);
+}
+
+#[test]
 fn immutable_d1_vector() {
     let bytes = first_d1(&Json);
     assert_eq!(bytes.len(), 279);
