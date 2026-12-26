@@ -2,42 +2,61 @@
 
 [English](README.md)
 
+由 Breakevery 开发的通用图形引擎内核，一切皆插件。
 
-一个万物皆插件的通用图形引擎内核。
+**BE-001 和 G1 工程候选**包含本地命令总线、真实 Windows 插件进程、SQLite 日志和独立验证器。可以实测回执丢失后如何读回已提交结果，以及如何恢复未提交的操作。接口和 ADR 仍待负责人复核。
 
-Breakevery 地基工作区提供本地无界面命令总线、Windows 进程适配器、示例配置插件和独立验证器。本轮为工程候选，批准、冻结接口与发行分别留给负责人决定。
+[文档集](docs/README.zh-CN.md) · [契约映射](BREAKENGINE_CONTRACT.zh-CN.md) · [进程边界](docs/security-model.zh-CN.md) · [复核清单](docs/review.zh-CN.md)
 
-## 离线快速开始
+## 从空目录开始
 
-把源码快照解压到一个空目录，在包含 Cargo.toml 的目录打开 PowerShell。使用 Windows x86_64、MSVC x64 C++ 工具集与 Windows SDK、Rust 1.88.0 及 rustfmt 和 Clippy、带 sqlite3 的 Python 3.10 以上版本和完整 Cargo 缓存。运行环境需支持原生 Windows AppContainer。无需账号、显卡、在线模型或外部数据库。
+使用原生 Windows x86-64、MSVC x64 C++ 工具、Windows SDK、NTFS、带 sqlite3 的 Python 3.11+ 和 Rust 1.88.0，目标为 `x86_64-pc-windows-msvc`。离线验收无需显卡、账户、图形界面、AI 服务或外部数据库。工作目录和 TEMP 请放在本地磁盘。阻止创建 AppContainer 的外层沙箱不能运行这套验收。
 
-若工具链和依赖缓存尚未备好，断网前执行一次准备。
+把源码包解压到空目录，在包含 `Cargo.toml` 的目录打开 PowerShell。联网克隆示例见[开发指南](docs/development.zh-CN.md)。**断网前**安装缺少的前置工具并准备依赖缓存。
 
 ```powershell
 rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
 cargo fetch --locked
 ```
 
-随后离线运行。每次演示和恢复均使用新的临时项目，doctor 仅读取环境。
+## 离线运行
 
 ```powershell
-py -3 tools/foundation.py doctor --offline --jobs 2
-py -3 tools/foundation.py demo --offline --jobs 2
-py -3 tools/foundation.py recovery --offline --jobs 2
+.\tools\foundation.cmd check --offline --jobs 2
 ```
 
-等价入口为 `./tools/foundation.cmd recovery --offline --jobs 2`，优先使用工作区局部 Python 环境。控制器也能识别 .local/rustup 与 .local/cargo。不需要修改 PowerShell 执行策略。
+启动器优先使用本项目 `.local\python` 虚拟环境，其次使用 Windows Python 启动器。标准 Python 安装也可直接执行 `py -3 tools/foundation.py check --offline --jobs 2`。内存紧张时改为 `--jobs 1`。无需修改执行策略。
 
-成功时看到 M2.business 和 M2.restart 两项 PASS。核对业务分发依次为 1、0、1，事件 1，版本 8、speed 2、v 0，未增加命中，无未决请求。测试在屏障处主动终止进程，不涵盖设备掉电。
+首先打印 `Evidence: evidence/<run-id>`，然后逐项打印 PASS，最后一行显示总结果及文件数。打开该目录的 `summary.zh-CN.md` 或 `summary.md`。控制器核对固定用例清单、干净构建、两套编码实现、真实进程终止、空目录复跑、反例和文件摘要。漏测、忽略 Rust 测试、退出码异常或缺失证据均使命令失败。
 
-## 独立验证
+| PowerShell 命令 | 用途 |
+|---|---|
+| `.\tools\foundation.cmd doctor --offline --jobs 2` | 检查工具、缓存归档、SDK、作业对象支持和构件路径。隔离效果仍需实测启动。 |
+| `.\tools\foundation.cmd demo --offline --jobs 2` | 从未授权状态开始，显式批准合成测试计划，运行 R1 与 R2。 |
+| `.\tools\foundation.cmd recovery --offline --jobs 2` | 运行三次请求，在指定屏障终止宿主，两次启动新进程恢复。 |
+| `.\tools\foundation.cmd check --offline --jobs 2` | 运行 M0 至 M3，包含 [T01–T10](docs/testing.zh-CN.md) 及新源码副本的第二次构建。 |
 
-只搬运 tools/verify/main.py 及 recovery/bundle 下的七个文件到干净目录。独立观测的检查点需另行保管，搬运前对照摘要。在本仓库核对最近一次恢复可执行以下命令。
+## 核对业务结果
+
+| 请求 | 业务分发 | 应观察的结果 |
+|---|---:|---|
+| R1 · 草稿速度 2 | 1 | 提交一次，生成一条待发通知，版本 8。 |
+| R2 · 正式区 | 0 | SCOPE_DENIED，无意图记录。 |
+| R3 · 草稿速度 3 | 1 | 插件已返回补丁，宿主在提交前终止。恢复仅追加一次 ABORT_LOCAL。 |
+
+最终状态是 READY，`speed=2`、`v=0`、`x=0`、`total_hits=0`。配置速度不会发球。第二次恢复不新增记录。须人工核对的情况见[恢复手册](docs/recovery.zh-CN.md)。
+
+## 不启动引擎进行独立验证
 
 ```powershell
+.\tools\verify.cmd --bundle samples/be-001/bundle
 $run = (Get-ChildItem evidence -Directory | Where-Object { Test-Path "$($_.FullName)/recovery/bundle" } | Sort-Object Name -Descending | Select-Object -First 1).Name
-py -3 -I -B tools/verify/main.py --bundle "evidence/$run/recovery/bundle" --checkpoint "checkpoints/$run/recovery.json"
-py -3 -I -B tools/verify/main.py --bundle "evidence/$run/recovery/bundle"
+.\tools\verify.cmd --bundle "evidence/$run/recovery/bundle" --checkpoint "checkpoints/$run/recovery.json"
+.\tools\verify.cmd --bundle "evidence/$run/recovery/bundle"
 ```
 
-退出 0 表示所给材料内部一致，仍须单看未决请求和覆盖范围。退出 1 表示不匹配或数据非法，退出 2 表示缺件或调用方式不对。没有外部参照的完整前缀只能报告链尾覆盖未知。禁止从可疑包内取值替换冲突的检查点。
+在另一台机器验证时，复制可信的[独立脚本](tools/verify/main.py)及 `recovery/bundle` 内全部七个文件。控制器检查点通过可信方式单独传递，放在包外。核对传输摘要。在干净目录执行 `py -3 -I -B main.py --bundle bundle --checkpoint outside.json`，再省略检查点运行一次。报告写在包外。
+
+退出 0 表示内部一致，仍需另查未决项。退出 1 表示数据不符或无效，退出 2 表示缺失材料或用法错误。无独立参照时末尾覆盖未知，[公开样本](samples/be-001/README.zh-CN.md)也遵守这一规则。详见[验证诊断](tools/verify/README.zh-CN.md)。
+
+准备失败时先运行 `doctor` 对照版本。隔离启动失败时请使用允许建立临时配置文件的原生会话。保留失败现场，复测使用新目录。参阅[故障排查](docs/development.zh-CN.md)和[安全报告](SECURITY.zh-CN.md)。本轮实测进程中断，物理掉电、生产身份和其他平台仍待验证。

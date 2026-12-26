@@ -12,5 +12,5 @@
   "T08": ["optional","required","timeout","oversize","wire","active-crash","active-timeout"],
   "T09": ["same","different","stale","recheck-scope","recheck-read","advanced","disconnect","redelivery","delivery-recheck","outbox"],
   "T10": ["real","replacement","order"],
-  "M3": ["public-sample","governance","privacy","inventory"]
+  "M3": ["public-sample","report-reader","governance","privacy","inventory"]
 }

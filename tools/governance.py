@@ -3,10 +3,12 @@ from collections import Counter
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 
 from fresh import sources
-from harness import FINAL, ROOT, canonical, json_file, load, need
+from harness import FINAL, ROOT, canonical, fingerprint, json_file, load, need
 from reporting import PLAN, TOTAL
 
 CHARTER = "d9965816354eb347c8f6c0649a5effbb3d703afefcdd061672dadbd45c964dfe"
@@ -16,7 +18,7 @@ ANCHORS = re.compile(r'<a id="([^"]+)"></a>')
 REQUIRED_DOCS = ["README", "AGENTS", "CONTRIBUTING", "SECURITY", "BREAKENGINE_CONTRACT",
                  "docs/README", "docs/history/README", "docs/adr/README", "docs/progress/BE-001",
                  "docs/progress/test-plan", "docs/architecture", "docs/development", "docs/protocol",
-                 "docs/security-model", "docs/recovery", "docs/testing", "docs/dependencies",
+                 "docs/security-model", "docs/recovery", "docs/testing", "docs/dependencies", "docs/evidence",
                  "docs/review", "docs/changes", "tools/verify/README", "plugins/ball/README",
                  "samples/be-001/README", *[f"docs/adr/{n:04}" for n in range(1, 13)]]
 
@@ -54,6 +56,11 @@ def paired():
         need(ids == [f"K{i:02}" for i in range(1, 11)], "contract order or duplicate")
         tests = ROOT / ("docs/testing" + suffix)
         need(anchors[tests] == [f"t{i:02}" for i in range(1, 21)], "test anchors")
+        for tag, required in PLAN.items():
+            if tag.startswith("T"):
+                section = docs[tests].split(f'### {tag} · ', 1)[1].split('<a id=', 1)[0]
+                need(all(chr(96) + case + chr(96) in section for case in required),
+                     "unmapped case in " + tag)
         for number, refs in enumerate(MAPPING, 1):
             row, = [s for s in docs[contract].splitlines() if s.startswith(f"| K{number:02} |")]
             for ref in refs:
@@ -116,12 +123,62 @@ def inventory(out):
                 missing=[], unexpected=[], duplicate=[], evidence_checked=True, required=PLAN)
 
 
+def report_cases(run):
+    """Use copies of the genuine second recovery. Do not mutate the original."""
+    start = len(run.commands)
+    source = run.out / "fresh"
+    observed, expected, proofs = [], [], []
+    for label, reason in (("original", None), ("missing", "FILE_SET"), ("extra", "FILE_SET"),
+                          ("changed", "FILE_DIGEST"), ("repeated", "DUPLICATE_SUM"),
+                          ("unsafe", "BAD_PATH_OR_DIGEST"), ("rehashed", "CASE_RESULT")):
+        local = run.scratch / ("report-" + label)
+        shutil.copytree(source, local)
+        sums = local / "SHA256SUMS"
+        if label == "missing":
+            (local / "summary.md").unlink()
+        elif label == "extra":
+            (local / "extra.txt").write_bytes(b"unexpected")
+        elif label == "changed":
+            (local / "summary.md").write_bytes(b"changed")
+        elif label == "repeated":
+            with sums.open("ab") as file:
+                file.write(sums.read_bytes().splitlines(keepends=True)[0])
+        elif label == "unsafe":
+            with sums.open("ab") as file:
+                file.write(b"0" * 64 + b"  ../outside.txt\n")
+        elif label == "rehashed":
+            path = local / "results.json"
+            old = fingerprint(path)
+            data = load(path)
+            data["cases"][0]["actual"]["dispatches"] = [1, 1, 1]
+            path.write_bytes(canonical(data))
+            sums.write_bytes(sums.read_bytes().replace(old.encode(), fingerprint(path).encode()))
+        cmd = [sys.executable, "-I", "-B", "tools/verify/report.py", "--run", local, "--sources", ROOT]
+        r = subprocess.run(cmd, cwd=ROOT, env=run.env, capture_output=True, timeout=60)
+        report = json.loads(r.stdout)
+        path = run.out / "workspace" / ("report-" + label + ".json")
+        json_file(path, report)
+        code = 1 if reason else 0
+        run.command(f"python -I -B tools/verify/report.py --run <report-{label}> --sources .",
+                    r.returncode, code, path)
+        need(not r.stderr, "report reader wrote unexpected diagnostics")
+        if reason is None:
+            need(report["action"] == "recovery" and report["cases"] == 2
+                 and report["compared_source"] and report["checkpoint_coverage"] == "unknown",
+                 "report inference exceeded its evidence")
+        expected.append(["failed" if reason else "consistent", reason])
+        observed.append([report["status"], report.get("error")])
+        proofs.append(path)
+    run.record("M3.report-reader", expected, observed, *proofs, start=start)
+
+
 def finish(run):
     from quality import execute
     proof, path = run.verify(ROOT / "samples/be-001/bundle", "public-sample", isolated=True)
     run.record("M3.public-sample", [25, 8, FINAL, "unknown", [], []],
                [proof["records_checked"], proof["computed"]["version"], proof["computed"]["state"],
                 proof["tail_coverage"], proof["unresolved"], proof["missing_attachments"]], path)
+    report_cases(run)
     for name in ("governance", "privacy", "inventory"):
         if name == "inventory":
             json_file(run.out / "workspace/case-index.json", dict(cases=run.cases, commands=run.commands))
