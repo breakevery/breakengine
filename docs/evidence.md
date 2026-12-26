@@ -21,7 +21,16 @@ Use Python 3.11 or newer. In a prepared local workspace you can replace `py -3` 
 
 ## Two independent questions
 
-[report.py](../tools/verify/report.py) checks the complete file set, SHA-256 values, paths, source index, exit ledger, expected and actual values, proof references, group totals and the nested fresh report. Pass `--sources` to compare every indexed source byte and the expected inventory to a trusted tree. Without it the source index remains self-reported. A consistent report exits 0, a failed check exits 1 and incorrect usage exits 2. This reader never executes the recorded commands. Its coverage and producer authenticity remain unknown.
+[report.py](../tools/verify/report.py) checks the file set, SHA-256 values, paths, exit codes, case evidence, group totals and the second build. It compares both lock digests and the reader digest to the source index, checks the offline Cargo commands and reconciles the case ledger with the inventory saved before the last check. For the primary runs it reconstructs dispatch counts from host observations and compares receipts, stages, the interrupted request, both restart reports and the final snapshot.
+
+Pass `--sources` to compare the complete input set and byte digests with a trusted tree, including its test plan. Use an unmodified checkout or source archive. An additional input or an omission in a source directory fails this comparison. Local tools, builds, evidence and historical source attachments are outside the input set. Without this option the source list remains self-reported. A consistent report exits 0, a failed check exits 1 and incorrect usage exits 2. The reader never executes recorded commands. It cannot establish producer authenticity or independent checkpoint coverage.
+
+| Diagnostic | What to compare first |
+|---|---|
+| `SOURCE_SET`, `SOURCE_DIGEST`, `SOURCE_BINDING` | Exact commit, input list, file bytes, Cargo and Rust toolchain locks, verifier digest. |
+| `RUN_PARAMETERS`, `BUILD_LEDGER`, `COMMAND_EXIT` | Environment flags, command sequence and actual exit codes. |
+| `DISPATCH_OBSERVATION`, `BUSINESS_RESULT` | Host frames, request IDs and the terminal receipts for each request. |
+| `INTERRUPTION_PROOF`, `RECOVERY_PROOF`, `FRESH_RESULT` | Controller observations, pending state, both restarts and the separate project's outcome. |
 
 [main.py](../tools/verify/main.py) checks audit semantics and replays the business result independently. A full sample should yield version 8, speed 2, v 0 and no pending requests. Only a matching independently retained tip gives coverage through position 25. See the [reader guide](../tools/verify/README.md). A perfectly transferred negative sample is still supposed to fail its semantic check.
 

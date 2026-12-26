@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from fresh import sources
-from harness import FINAL, ROOT, canonical, fingerprint, json_file, load, need
+from harness import FINAL, ROOT, canonical, checksum, fingerprint, json_file, load, need
 from reporting import PLAN, TOTAL
 
 CHARTER = "d9965816354eb347c8f6c0649a5effbb3d703afefcdd061672dadbd45c964dfe"
@@ -123,6 +123,18 @@ def inventory(out):
                 missing=[], unexpected=[], duplicate=[], evidence_checked=True, required=PLAN)
 
 
+def rewrite_report_file(folder, name, data):
+    """Change a single test copy and refresh its exact checksum row."""
+    path = folder / name
+    sums = folder / "SHA256SUMS"
+    old = f"{fingerprint(path)}  {name}\n".encode("ascii")
+    lines = sums.read_bytes().splitlines(keepends=True)
+    need(lines.count(old) == 1, "ambiguous transfer fixture")
+    path.write_bytes(canonical(data))
+    lines[lines.index(old)] = f"{fingerprint(path)}  {name}\n".encode("ascii")
+    sums.write_bytes(b"".join(lines))
+
+
 def report_cases(run):
     """Use copies of the genuine second recovery. Do not mutate the original."""
     start = len(run.commands)
@@ -130,7 +142,11 @@ def report_cases(run):
     observed, expected, proofs = [], [], []
     for label, reason in (("original", None), ("missing", "FILE_SET"), ("extra", "FILE_SET"),
                           ("changed", "FILE_DIGEST"), ("repeated", "DUPLICATE_SUM"),
-                          ("unsafe", "BAD_PATH_OR_DIGEST"), ("rehashed", "CASE_RESULT")):
+                          ("unsafe", "BAD_PATH_OR_DIGEST"), ("rehashed", "CASE_RESULT"),
+                          ("missing-source", "SOURCE_SET"), ("lock", "SOURCE_BINDING"),
+                          ("online", "RUN_PARAMETERS"), ("empty-command", "COMMAND_EXIT"),
+                          ("wrong-build", "BUILD_LEDGER"), ("dispatch-drift", "BUSINESS_RESULT"),
+                          ("observer", "DISPATCH_OBSERVATION"), ("restart", "RECOVERY_PROOF")):
         local = run.scratch / ("report-" + label)
         shutil.copytree(source, local)
         sums = local / "SHA256SUMS"
@@ -146,13 +162,35 @@ def report_cases(run):
         elif label == "unsafe":
             with sums.open("ab") as file:
                 file.write(b"0" * 64 + b"  ../outside.txt\n")
-        elif label == "rehashed":
-            path = local / "results.json"
-            old = fingerprint(path)
-            data = load(path)
-            data["cases"][0]["actual"]["dispatches"] = [1, 1, 1]
-            path.write_bytes(canonical(data))
-            sums.write_bytes(sums.read_bytes().replace(old.encode(), fingerprint(path).encode()))
+        elif label in {"missing-source", "lock", "online"}:
+            env = load(local / "environment.json")
+            if label == "missing-source":
+                index = load(local / "sources.json")
+                del index["crates/core/src/bus.rs"]
+                env.update(source_count=len(index), source_sha256=checksum(canonical(index)))
+                rewrite_report_file(local, "sources.json", index)
+            elif label == "lock":
+                env["cargo_lock"] = "0" * 64
+            else:
+                env["parameters"]["offline"] = False
+            rewrite_report_file(local, "environment.json", env)
+        elif label in {"rehashed", "dispatch-drift", "empty-command", "wrong-build"}:
+            data = load(local / "results.json")
+            if label in {"rehashed", "dispatch-drift"}:
+                data["cases"][0]["actual"]["dispatches"] = [1, 1, 1]
+                if label == "dispatch-drift":
+                    data["cases"][0]["expected"]["dispatches"] = [1, 1, 1]
+            else:
+                data["commands"][0]["command"] = " " if label == "empty-command" else "cargo build"
+            rewrite_report_file(local, "results.json", data)
+        elif label == "observer":
+            data = load(local / "recovery/dispatches.json")
+            data["observations"][0]["request"] = data["requests"][1]
+            rewrite_report_file(local, "recovery/dispatches.json", data)
+        elif label == "restart":
+            data = load(local / "recovery/restart-2.json")
+            data["frames"][-1]["redispatched"] = 1
+            rewrite_report_file(local, "recovery/restart-2.json", data)
         cmd = [sys.executable, "-I", "-B", "tools/verify/report.py", "--run", local, "--sources", ROOT]
         r = subprocess.run(cmd, cwd=ROOT, env=run.env, capture_output=True, timeout=60)
         report = json.loads(r.stdout)

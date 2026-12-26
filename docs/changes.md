@@ -8,7 +8,8 @@ Base `7709e97` contained the project description and Apache-2.0 license. The lic
 |---|---|---|
 | BE-001 · `a22770c` | Five Cargo packages, immutable vectors, local CLI, AppContainer process, SQLite log, interrupted host recovery and Python verifier. | M0, M1, M2 |
 | G1 · `f2e21d4` | Locked acceptance controller, fault and mutation scenarios, complete coverage inventory, substitute adapter, named random streams and read-only custody checks. | T01–T10 |
-| Handoff | Parallel English and Simplified Chinese documentation, owner review proposals, reusable CLI examples and a seven-file public sample. | M3 |
+| Handoff · `74cd830` | Parallel English and Simplified Chinese documentation, owner review proposals, reusable CLI examples and a seven-file public sample. | M3 |
+| Transfer verification | [Report reader](evidence.md) cross-checks the full source inventory, locked build, primary dispatches, restart observations and fresh project. | M3.report-reader |
 
 ## Changes prompted by failures
 
@@ -16,6 +17,7 @@ Base `7709e97` contained the project description and Apache-2.0 license. The lic
 - Persisting effective session limits lets a second implementation distinguish legitimate and false denials.
 - The test provider now flushes its deliberately oversized header so the frame limit is exercised.
 - Interrupted parents now retain the final shared consumption. Lookup rechecks the current read scope. The verifier detects a relabeled denial even after hashes and exports have been rebuilt.
+- A sender could omit a source from the report index or change both sides of a reported comparison together. The reader now enumerates the trusted inputs and checks the measurements against independent files. The 15 transfer examples include a genuine report and 14 negative cases.
 
 See [progress](progress/BE-001.md) for run IDs and outcomes. The latest report's source digest controls the comparison. Development checkpoints are historical experiments. Older preliminary experimental bundles may lack the later mandatory session fields. Keep the corresponding reader and original bytes with those reports.
 
